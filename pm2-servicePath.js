@@ -18,11 +18,46 @@ class ServicePathResolver {
   }
 
   static buildMapping() {
-    const text = fs.readFileSync(this.filePath, "utf8");
+    if (!fs.existsSync(this.filePath)) {
+      console.error(chalk.red(`💥 Nginx config file not found at ${this.filePath}`));
+      exit(1);
+    }
 
-    // 1. Extract Upstream Ports
+    const text = fs.readFileSync(this.filePath, "utf8");
+    const servicePathMap = {};
+
+    // 1. Single-List Format (map $http_servicepath $backend_port { <path> <port>; # <Name> })
+    const singleMapRegex = /map\s+\$(?:service_id|http_servicepath)\s+\$(?:backend_port|port)\s*\{([^}]+)\}/;
+    const singleMatch = text.match(singleMapRegex);
+    if (singleMatch) {
+      const lines = singleMatch[1].split("\n");
+      for (let line of lines) {
+        line = line.trim();
+        if (!line || line.startsWith("#")) continue;
+
+        const m = line.match(/^(\S+)\s+(\d+);(?:\s*#\s*(.+))?/);
+        if (m) {
+          const servicePath = m[1];
+          const port = m[2];
+          const name = (m[3] || `Port-${port}`).trim();
+
+          if (!servicePathMap[name]) {
+            servicePathMap[name] = {
+              paths: [],
+              port: port
+            };
+          }
+          servicePathMap[name].paths.push(servicePath);
+        }
+      }
+
+      if (Object.keys(servicePathMap).length > 0) {
+        return servicePathMap;
+      }
+    }
+
+    // 2. Dual-List Format Fallback (upstream blocks + map $pool)
     const upstreamMap = {};
-    // Matches: upstream name { ... server ip:port; ... }
     const upstreamRegex = /upstream\s+([a-zA-Z0-9_]+)\s*\{[\s\S]*?server\s+[^:]+:(\d+)[^;]*;[\s\S]*?\}/g;
     let match;
     while ((match = upstreamRegex.exec(text)) !== null) {
@@ -31,8 +66,6 @@ class ServicePathResolver {
       upstreamMap[name] = port;
     }
 
-    // 2. Extract Service Paths & Merge
-    const servicePathMap = {};
     const mapRegex = /map\s+\$(?:service_id|http_servicepath)\s+\$pool\s*\{([^}]+)\}/;
     const mapMatch = text.match(mapRegex);
     
@@ -40,8 +73,6 @@ class ServicePathResolver {
       const lines = mapMatch[1].split("\n");
       for (let line of lines) {
         line = line.trim();
-        
-        // Skip empty lines or comments
         if (!line || line.startsWith("#")) continue;
 
         const m = line.match(/^(\S+)\s+"?(\w+)"?;/);
@@ -95,12 +126,13 @@ function renderServicePathTable() {
               filterArg.some(
                 (f) =>
                   v?.toLowerCase() === f?.toLowerCase() ||
-                  name?.toLowerCase() === f?.toLowerCase()
+                  name?.toLowerCase().includes(f?.toLowerCase()) ||
+                  data.port?.toString() === f?.toLowerCase()
               )
             ),
           },
         ])
-        .filter(([_, data]) => data.paths.length > 0) // drop if no paths match
+        .filter(([_, data]) => data.paths.length > 0)
     );
   }
 
